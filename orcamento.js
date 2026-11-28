@@ -1174,26 +1174,28 @@ function montarDadosAbaOrcamentoHist(h) {
     ? (typeof brFull === 'function' ? brFull(h.data) : br(h.data))
     : (typeof brFull === 'function' ? brFull(hoje) : br(hoje));
   const statusGeral = orcStatusGeralHistorico(h);
-  const formatoDesc = ehPed
-    ? `Vários Itens / 1 Fornecedor${h.fornecedor ? ' — ' + h.fornecedor : ''}`
-    : '1 Item / Vários Fornecedores';
   const qtdTotal = num(h.qtdTotal);
   const unGeral = (h.unidade || '').trim();
   const itensBrutos = Array.isArray(h.itens) ? [...h.itens] : [];
   const itensOrdenados = ehPed ? itensBrutos : itensBrutos.sort((a, b) => itemTotal(a) - itemTotal(b));
+  const qtdFornecedoresCotados = ehPed
+    ? (itensOrdenados.length ? 1 : 0)
+    : itensOrdenados.length;
+  const metaFornecedoresStr = ehPed
+    ? `Fornecedores cotados: ${qtdFornecedoresCotados}${itensOrdenados.length ? ` (${itensOrdenados.length} ${itensOrdenados.length === 1 ? 'item' : 'itens'})` : ''}`
+    : `Fornecedores cotados: ${qtdFornecedoresCotados}`;
 
+  // Linhas 1..4 (0-indexed: 0 = Título, 1 = Metadados, 2 = Respiro, 3 = Cabeçalho Tabela)
   const aoa = [
-    ['Título do Orçamento', tituloCompleto],
-    ['Data de Criação / Salvamento', dataFmt],
-    ['Status', statusGeral],
-    ['Formato / Categoria', `${formatoDesc}${h.categoria ? ' • ' + h.categoria : ''}`],
+    [tituloCompleto, '', '', '', '', '', '', ''],
+    [`Data: ${dataFmt}  |  Status: ${statusGeral}  |  ${metaFornecedoresStr}`, '', '', '', '', '', '', ''],
     [],
     [
       'Fornecedor',
       'Item / Descrição',
-      'Quantidade',
-      'Valor Unitário (R$)',
-      'Valor Total (R$)',
+      'Qtd.',
+      'Valor Unitário',
+      'Valor Total',
       'Prazo / Condições',
       'Link de Compra',
       'Status'
@@ -1202,16 +1204,18 @@ function montarDadosAbaOrcamentoHist(h) {
 
   const currencyCells = [];
   const linkCells = [];
+  const dataRowsMeta = [];
 
   const totaisPositivos = itensOrdenados.map(it => orcItemSubtotal(it, mHist)).filter(v => v > 0);
   const menorCotado = ehPed
     ? itensOrdenados.reduce((acc, it) => acc + orcItemSubtotal(it, mHist), 0)
     : (totaisPositivos.length ? Math.min(...totaisPositivos) : (itensOrdenados.length ? orcItemSubtotal(itensOrdenados[0], mHist) : 0));
 
+  const temItemAprovado = itensOrdenados.some(it => orcStatusEhAprovado(it && it.status));
   let menorFornecedor = ehPed ? (h.fornecedor || '') : '';
   const aprovadosItens = [];
 
-  itensOrdenados.forEach(it => {
+  itensOrdenados.forEach((it, idx) => {
     const rIdx = aoa.length;
     const rawLink = (it.link || '').trim() || (typeof safeHttpUrl === 'function' && safeHttpUrl(it.obs) ? (it.obs || '').trim() : '') || (ehPed ? (h.link || '').trim() : '');
     const linkSeguro = typeof safeHttpUrl === 'function' ? safeHttpUrl(rawLink) : '';
@@ -1223,6 +1227,7 @@ function montarDadosAbaOrcamentoHist(h) {
     let valorTotal = 0;
     let prazoCond = '';
     let statusItem = '';
+    let isWinner = false;
 
     if (ehPed) {
       const q = orcItemQtd(it);
@@ -1236,7 +1241,8 @@ function montarDadosAbaOrcamentoHist(h) {
       prazoCond = [it.prazo, it.condicoes, obsLimpa, h.obs].map(x => String(x || '').trim()).filter(Boolean).join(' • ') || '—';
       const stBruto = (it.status || statusGeral || 'Em análise').trim();
       if (orcStatusEhAprovado(stBruto)) {
-        statusItem = `✓ ${stBruto} (Vencedor)`;
+        statusItem = `✓ ${stBruto}`;
+        isWinner = true;
         aprovadosItens.push({ fornecedor, total: valorTotal });
       } else {
         statusItem = stBruto;
@@ -1261,9 +1267,11 @@ function montarDadosAbaOrcamentoHist(h) {
 
       if (ehAprovado) {
         statusItem = `✓ ${stBruto} (Vencedor)`;
+        isWinner = true;
         aprovadosItens.push({ fornecedor, total: valorTotal });
       } else if (ehMenor) {
-        statusItem = `${stBruto} • ★ Menor oferta`;
+        statusItem = `${stBruto} • ★ Menor Valor`;
+        if (!temItemAprovado) isWinner = true;
       } else {
         statusItem = stBruto;
       }
@@ -1282,62 +1290,246 @@ function montarDadosAbaOrcamentoHist(h) {
 
     currencyCells.push({ r: rIdx, c: 3 }, { r: rIdx, c: 4 });
     if (linkSeguro) linkCells.push({ r: rIdx, c: 6, url: linkSeguro });
+    dataRowsMeta.push({
+      r: rIdx,
+      zebraOdd: idx % 2 === 1,
+      isWinner,
+      hasLink: !!linkSeguro,
+      descLen: itemDesc.length,
+      condLen: prazoCond.length
+    });
   });
 
   if (!itensOrdenados.length) {
+    const rEmpty = aoa.length;
     aoa.push(['—', 'Nenhum fornecedor ou item registrado nesta cotação', '—', 0, 0, h.obs || '—', h.link || '—', statusGeral]);
+    currencyCells.push({ r: rEmpty, c: 3 }, { r: rEmpty, c: 4 });
+    dataRowsMeta.push({ r: rEmpty, zebraOdd: false, isWinner: false, hasLink: false, descLen: 48, condLen: 10 });
   }
 
+  // Linha de respiro antes do resumo
+  const breatherSummaryIdx = aoa.length;
   aoa.push([]);
 
   const valorAprovadoNum = aprovadosItens.length
     ? Number(aprovadosItens.reduce((acc, x) => acc + x.total, 0).toFixed(2))
     : null;
   const nomesAprovados = [...new Set(aprovadosItens.map(x => x.fornecedor).filter(Boolean))].join(', ');
+  const resumoRotulo = nomesAprovados
+    ? `RESUMO • Vencedor: ${nomesAprovados}`
+    : (menorFornecedor ? `RESUMO • Melhor oferta: ${menorFornecedor}` : 'RESUMO DO ORÇAMENTO');
 
-  const rowMenorIdx = aoa.length;
+  // Linha única de Resumo em âmbar suave (#FEF3C7) com Menor Valor Cotado e Valor Aprovado
+  const summaryRowIdx = aoa.length;
   aoa.push([
-    'RESUMO',
-    ehPed ? 'Valor total do pedido' : 'Menor valor cotado',
+    resumoRotulo,
     '',
+    ehPed ? 'Total do Pedido:' : 'Menor Valor Cotado:',
     '',
     Number((menorCotado || 0).toFixed(2)),
-    menorFornecedor ? `Fornecedor: ${menorFornecedor}` : '—',
-    '',
-    ehPed ? statusGeral : '★ Melhor oferta'
-  ]);
-  currencyCells.push({ r: rowMenorIdx, c: 4 });
-
-  const rowAprovIdx = aoa.length;
-  aoa.push([
-    'RESUMO',
-    'Valor aprovado',
-    '',
-    '',
-    valorAprovadoNum !== null ? valorAprovadoNum : 'Não aprovado',
-    nomesAprovados ? `Aprovado: ${nomesAprovados}` : 'Nenhum fornecedor aprovado',
-    '',
+    'Valor Aprovado:',
+    valorAprovadoNum !== null ? valorAprovadoNum : '—',
     valorAprovadoNum !== null ? '✓ Aprovado' : 'Em análise'
   ]);
-  if (valorAprovadoNum !== null) currencyCells.push({ r: rowAprovIdx, c: 4 });
+  currencyCells.push({ r: summaryRowIdx, c: 4 });
+  if (valorAprovadoNum !== null) currencyCells.push({ r: summaryRowIdx, c: 6 });
 
-  // Larguras automáticas (!cols) com limites equilibrados para leitura no Excel / Google Sheets
-  const minW = [22, 24, 13, 20, 20, 22, 22, 24];
-  const maxW = [38, 44, 20, 22, 22, 40, 42, 34];
-  const cols = minW.map((minWidth, cIdx) => {
-    let maior = minWidth;
-    for (let r = 0; r < aoa.length; r++) {
+  const merges = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 7 } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: 7 } },
+    { s: { r: summaryRowIdx, c: 0 }, e: { r: summaryRowIdx, c: 1 } },
+    { s: { r: summaryRowIdx, c: 2 }, e: { r: summaryRowIdx, c: 3 } }
+  ];
+
+  // Largura automática com folga (+5 caracteres, mínimo 14 e máximo 45)
+  const cols = Array.from({ length: 8 }, (_, cIdx) => {
+    let maior = 0;
+    for (let r = 3; r < aoa.length; r++) {
+      // Pula células fundidas de resumo onde o texto ocupa 2 colunas (A:B e C:D)
+      if (r === summaryRowIdx && (cIdx === 0 || cIdx === 1 || cIdx === 2 || cIdx === 3)) {
+        if (cIdx === 0 || cIdx === 2) {
+          const valMerged = aoa[r][cIdx];
+          if (valMerged != null) {
+            const metade = Math.ceil(String(valMerged).length / 2);
+            if (metade > maior) maior = metade;
+          }
+        }
+        continue;
+      }
       const val = aoa[r][cIdx];
-      if (val === null || val === undefined) continue;
-      const txt = typeof val === 'number' ? brl(val) : String(val);
-      // Evita que textos longos de cabeçalho (linhas 0..3 col 1) distorçam larguras além do limite
-      const peso = (r < 4 && cIdx === 1) ? Math.min(txt.length, maxW[cIdx]) : txt.length;
-      if (peso + 3 > maior) maior = peso + 3;
+      if (val === null || val === undefined || val === '') continue;
+      const txt = typeof val === 'number'
+        ? `R$ ${val.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+        : String(val);
+      if (txt.length > maior) maior = txt.length;
     }
-    return { wch: Math.min(maxW[cIdx], Math.max(minWidth, maior)) };
+    const largura = Math.min(45, Math.max(14, maior + 5));
+    return { wch: largura };
   });
 
-  return { aoa, cols, currencyCells, linkCells, tituloCompleto };
+  // Alturas de linha (!rows)
+  const rows = [];
+  rows[0] = { hpt: 28 };
+  rows[1] = { hpt: 22 };
+  rows[2] = { hpt: 12 };
+  rows[3] = { hpt: 24 };
+  dataRowsMeta.forEach(dm => {
+    const linhasDesc = Math.max(1, Math.ceil((dm.descLen || 1) / Math.max(12, cols[1].wch - 3)));
+    const linhasCond = Math.max(1, Math.ceil((dm.condLen || 1) / Math.max(12, cols[5].wch - 3)));
+    const maxLinhas = Math.min(4, Math.max(linhasDesc, linhasCond));
+    rows[dm.r] = { hpt: maxLinhas > 1 ? Math.max(22, maxLinhas * 15 + 6) : 22 };
+  });
+  rows[breatherSummaryIdx] = { hpt: 12 };
+  rows[summaryRowIdx] = { hpt: 26 };
+
+  return {
+    aoa,
+    cols,
+    rows,
+    merges,
+    currencyCells,
+    linkCells,
+    dataRowsMeta,
+    summaryRowIdx,
+    valorAprovadoNum,
+    tituloCompleto
+  };
+}
+
+function aplicarEstiloAbaOrcamentoXlsx(XLSX, ws, dados) {
+  const NUM_FMT_BRL = '"R$" #,##0.00';
+  const makeBorder = rgb => ({
+    top: { style: 'thin', color: { rgb } },
+    bottom: { style: 'thin', color: { rgb } },
+    left: { style: 'thin', color: { rgb } },
+    right: { style: 'thin', color: { rgb } }
+  });
+  const ensureCell = (r, c) => {
+    const ref = XLSX.utils.encode_cell({ r, c });
+    if (!ws[ref]) ws[ref] = { t: 's', v: '' };
+    return ws[ref];
+  };
+
+  ws['!cols'] = dados.cols;
+  ws['!rows'] = dados.rows;
+  ws['!merges'] = dados.merges;
+
+  // 1. Linha 1 (Título) — Fundo #1E293B, texto branco #FFFFFF, negrito, tamanho 14
+  for (let c = 0; c < 8; c++) {
+    const cell = ensureCell(0, c);
+    cell.s = {
+      font: { name: 'Calibri', sz: 14, bold: true, color: { rgb: 'FFFFFF' } },
+      fill: { patternType: 'solid', fgColor: { rgb: '1E293B' } },
+      alignment: { horizontal: 'left', vertical: 'center', indent: 1 }
+    };
+  }
+
+  // 2. Linha 2 (Metadados) — Fundo #F1F5F9, texto grafite #334155, tamanho 10
+  for (let c = 0; c < 8; c++) {
+    const cell = ensureCell(1, c);
+    cell.s = {
+      font: { name: 'Calibri', sz: 10, color: { rgb: '334155' } },
+      fill: { patternType: 'solid', fgColor: { rgb: 'F1F5F9' } },
+      alignment: { horizontal: 'left', vertical: 'center', indent: 1 },
+      border: { bottom: { style: 'thin', color: { rgb: 'CBD5E1' } } }
+    };
+  }
+
+  // 3. Linha 4 (Cabeçalho da Tabela Comparativa) — Fundo #0F172A, texto branco negrito, bordas #CBD5E1
+  const headerBorder = makeBorder('CBD5E1');
+  for (let c = 0; c < 8; c++) {
+    const cell = ensureCell(3, c);
+    const ehCentral = c === 2 || c === 3 || c === 4 || c === 6 || c === 7;
+    cell.s = {
+      font: { name: 'Calibri', sz: 10, bold: true, color: { rgb: 'FFFFFF' } },
+      fill: { patternType: 'solid', fgColor: { rgb: '0F172A' } },
+      alignment: { horizontal: ehCentral ? 'center' : 'left', vertical: 'center' },
+      border: headerBorder
+    };
+  }
+
+  // 4. Linhas de Dados (a partir da Linha 5) — Zebra striping + Destaque do vencedor
+  const dataBorder = makeBorder('E2E8F0');
+  dados.dataRowsMeta.forEach(dm => {
+    const bgHex = dm.isWinner ? 'ECFDF5' : (dm.zebraOdd ? 'F8FAFC' : 'FFFFFF');
+    for (let c = 0; c < 8; c++) {
+      const cell = ensureCell(dm.r, c);
+      let horizontal = 'left';
+      if (c === 2 || c === 7) horizontal = 'center';
+      else if (c === 3 || c === 4) horizontal = 'right';
+      else if (c === 6) horizontal = dm.hasLink ? 'left' : 'center';
+
+      const wrapText = c === 1 || c === 5;
+      const isHighlightCol = dm.isWinner && (c === 4 || c === 7);
+      const isLinkCell = c === 6 && dm.hasLink;
+      const isEmptyLink = c === 6 && !dm.hasLink;
+
+      let fontColor = '1E293B';
+      let bold = false;
+      let underline = false;
+
+      if (isLinkCell) {
+        fontColor = '2563EB';
+        underline = true;
+      } else if (isEmptyLink) {
+        fontColor = '64748B';
+      } else if (isHighlightCol) {
+        fontColor = '065F46';
+        bold = true;
+      } else if (dm.isWinner && c === 0) {
+        fontColor = '065F46';
+        bold = true;
+      }
+
+      const style = {
+        font: { name: 'Calibri', sz: 10, bold, underline, color: { rgb: fontColor } },
+        fill: { patternType: 'solid', fgColor: { rgb: bgHex } },
+        alignment: { horizontal, vertical: 'center', wrapText },
+        border: dataBorder
+      };
+
+      if ((c === 3 || c === 4) && typeof cell.v === 'number') {
+        cell.t = 'n';
+        cell.z = NUM_FMT_BRL;
+        style.numFmt = NUM_FMT_BRL;
+      }
+
+      cell.s = style;
+    }
+  });
+
+  // Links clicáveis (cell.l)
+  dados.linkCells.forEach(({ r, c, url }) => {
+    const ref = XLSX.utils.encode_cell({ r, c });
+    if (ws[ref] && url) {
+      ws[ref].l = { Target: url, Tooltip: 'Abrir link de compra' };
+    }
+  });
+
+  // 5. Linha de Resumo ao Final da Tabela — Fundo âmbar #FEF3C7, texto negrito #78350F
+  const summaryBorder = makeBorder('F59E0B');
+  for (let c = 0; c < 8; c++) {
+    const cell = ensureCell(dados.summaryRowIdx, c);
+    let horizontal = 'left';
+    if (c === 2 || c === 3 || c === 4 || c === 5) horizontal = 'right';
+    else if (c === 6) horizontal = (typeof cell.v === 'number') ? 'right' : 'center';
+    else if (c === 7) horizontal = 'center';
+
+    const style = {
+      font: { name: 'Calibri', sz: 10, bold: true, color: { rgb: '78350F' } },
+      fill: { patternType: 'solid', fgColor: { rgb: 'FEF3C7' } },
+      alignment: { horizontal, vertical: 'center' },
+      border: summaryBorder
+    };
+
+    if ((c === 4 || c === 6) && typeof cell.v === 'number') {
+      cell.t = 'n';
+      cell.z = NUM_FMT_BRL;
+      style.numFmt = NUM_FMT_BRL;
+    }
+
+    cell.s = style;
+  }
 }
 
 async function exportarOrcamentosHistoricoXlsx(idsOpt) {
@@ -1357,7 +1549,7 @@ async function exportarOrcamentosHistoricoXlsx(idsOpt) {
 
   if (typeof window !== 'undefined' && window.XLSX && window.XLSX.utils) {
     try {
-      toast(`Gerando planilha com ${selecionados.length} aba(s)...`);
+      toast(`Gerando planilha estilizada com ${selecionados.length} aba(s)...`);
       const XLSX = window.XLSX;
       const wb = XLSX.utils.book_new();
       wb.Props = {
@@ -1370,23 +1562,7 @@ async function exportarOrcamentosHistoricoXlsx(idsOpt) {
         const dados = montarDadosAbaOrcamentoHist(h);
         const nomeAba = sanitizarNomeAbaExcel(dados.tituloCompleto, nomesUsados);
         const ws = XLSX.utils.aoa_to_sheet(dados.aoa);
-        ws['!cols'] = dados.cols;
-
-        dados.currencyCells.forEach(({ r, c }) => {
-          const ref = XLSX.utils.encode_cell({ r, c });
-          if (ws[ref] && typeof ws[ref].v === 'number') {
-            ws[ref].t = 'n';
-            ws[ref].z = '"R$ "#,##0.00';
-          }
-        });
-
-        dados.linkCells.forEach(({ r, c, url }) => {
-          const ref = XLSX.utils.encode_cell({ r, c });
-          if (ws[ref] && url) {
-            ws[ref].l = { Target: url, Tooltip: 'Abrir link de compra' };
-          }
-        });
-
+        aplicarEstiloAbaOrcamentoXlsx(XLSX, ws, dados);
         XLSX.utils.book_append_sheet(wb, ws, nomeAba);
       });
 
@@ -1399,13 +1575,13 @@ async function exportarOrcamentosHistoricoXlsx(idsOpt) {
       if (ok) toast(`✓ Planilha exportada com ${selecionados.length} aba(s)!`);
       return ok;
     } catch (err) {
-      console.error('Erro ao exportar planilha consolidada via SheetJS:', err);
+      console.error('Erro ao exportar planilha consolidada via xlsx-js-style:', err);
       toast('Erro ao gerar a planilha consolidada.');
       return false;
     }
   }
 
-  // Fallback seguro caso SheetJS (CDN) esteja indisponível, utilizando ExcelJS se presente
+  // Fallback seguro caso xlsx-js-style (CDN) esteja indisponível, utilizando ExcelJS se presente
   if (typeof window !== 'undefined' && window.ExcelJS) {
     try {
       toast(`Gerando planilha com ${selecionados.length} aba(s)...`);
@@ -1417,9 +1593,13 @@ async function exportarOrcamentosHistoricoXlsx(idsOpt) {
         const nomeAba = sanitizarNomeAbaExcel(dados.tituloCompleto, nomesUsados);
         const ws = wb.addWorksheet(nomeAba);
         dados.aoa.forEach(linha => ws.addRow(linha));
+        dados.merges.forEach(m => ws.mergeCells(m.s.r + 1, m.s.c + 1, m.e.r + 1, m.e.c + 1));
+        dados.rows.forEach((rInfo, idx) => {
+          if (rInfo && rInfo.hpt) ws.getRow(idx + 1).height = rInfo.hpt;
+        });
         dados.currencyCells.forEach(({ r, c }) => {
           const cell = ws.getRow(r + 1).getCell(c + 1);
-          if (typeof cell.value === 'number') cell.numFmt = '"R$ "#,##0.00';
+          if (typeof cell.value === 'number') cell.numFmt = '"R$" #,##0.00';
         });
         ws.columns = dados.cols.map(col => ({ width: col.wch }));
       });
