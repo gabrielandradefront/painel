@@ -1108,6 +1108,8 @@ async function orcXlsx() {
 
 function orcHistObterVisiveis() {
   const termosBusca = typeof getBuscaTermos === 'function' ? getBuscaTermos() : [];
+  const termoHistRaw = typeof orcHistBusca === 'string' ? orcHistBusca : '';
+  const termosHistBusca = termoHistRaw.trim() ? norm(termoHistRaw).split(/\s+/).filter(Boolean) : [];
   const filtroHist = (typeof orcHistFiltroModo === 'string' && (orcHistFiltroModo === 'comparativo_fornecedores' || orcHistFiltroModo === 'pedido_fornecedor'))
     ? orcHistFiltroModo
     : 'todos';
@@ -1115,13 +1117,140 @@ function orcHistObterVisiveis() {
   const qtdComparativo = todoHist.filter(h => orcModo(h) === 'comparativo_fornecedores').length;
   const qtdPedido = todoHist.filter(h => orcModo(h) === 'pedido_fornecedor').length;
   const histPorModo = filtroHist === 'todos' ? todoHist : todoHist.filter(h => orcModo(h) === filtroHist);
-  const histExibidos = termosBusca.length
+  let histExibidos = termosBusca.length
     ? histPorModo.filter(h => {
         const itensStr = (h.itens || []).map(x => `${x.forn || ''} ${x.nome || ''} ${x.obs || ''}`).join(' ');
         return matchBusca(`${h.titulo || ''} ${h.fornecedor || ''} ${h.categoria || ''} ${h.obs || ''} ${h.data || ''} ${itensStr}`, termosBusca);
       })
     : histPorModo;
-  return { todoHist, filtroHist, qtdComparativo, qtdPedido, histPorModo, histExibidos, termosBusca };
+  if (termosHistBusca.length) {
+    histExibidos = histExibidos.filter(h => {
+      const fornsStr = (h.itens || []).map(x => x && x.forn ? x.forn : '').filter(Boolean).join(' ');
+      return matchBusca(`${h.titulo || ''} ${h.fornecedor || ''} ${fornsStr}`, termosHistBusca);
+    });
+  }
+  return { todoHist, filtroHist, qtdComparativo, qtdPedido, histPorModo, histExibidos, termosBusca, termoHistRaw, termosHistBusca };
+}
+
+function orcHistRenderizarSecao(modo = orcModo()) {
+  const { todoHist, filtroHist, histExibidos, termosBusca, termoHistRaw, termosHistBusca } = orcHistObterVisiveis();
+
+  if (typeof orcHistSelecionados !== 'undefined' && orcHistSelecionados instanceof Set) {
+    const idsValidos = new Set(todoHist.map(h => h && h.id).filter(Boolean));
+    [...orcHistSelecionados].forEach(selId => {
+      if (!idsValidos.has(selId)) orcHistSelecionados.delete(selId);
+    });
+  }
+
+  const rotuloFiltro = filtroHist === 'comparativo_fornecedores'
+    ? '1 Item / Vários Fornecedores'
+    : (filtroHist === 'pedido_fornecedor' ? 'Vários Itens / 1 Fornecedor' : 'Todos os tipos');
+
+  const qtdSelecionados = (typeof orcHistSelecionados !== 'undefined' && orcHistSelecionados instanceof Set)
+    ? orcHistSelecionados.size
+    : 0;
+  const todosVisiveisSelecionados = histExibidos.length > 0 &&
+    histExibidos.every(h => typeof orcHistSelecionados !== 'undefined' && orcHistSelecionados.has(h.id));
+
+  const barraSelecaoHtml = qtdSelecionados > 0
+    ? `
+      <div class="orc-hist-bulk-bar" role="region" aria-label="Exportação de orçamentos selecionados">
+        <div class="orc-hist-bulk-info">
+          <span class="orc-hist-bulk-count"><b>${qtdSelecionados}</b> orçamento(s) selecionado(s)</span>
+          <span class="orc-hist-bulk-sep" aria-hidden="true">·</span>
+          <button type="button" class="orc-hist-bulk-link" data-act="orc_hist_sel_todos" ${!histExibidos.length || todosVisiveisSelecionados ? 'disabled' : ''}>Selecionar todos</button>
+          <span class="orc-hist-bulk-sep" aria-hidden="true">·</span>
+          <button type="button" class="orc-hist-bulk-link" data-act="orc_hist_sel_limpar">Limpar</button>
+        </div>
+        <button type="button" class="b p orc-hist-export-btn" data-act="orc_hist_exportar_xlsx" title="Exportar orçamentos selecionados em planilha única com abas">
+          <span class="ui-glyph" aria-hidden="true">⇩</span> Exportar Planilha (.XLSX)
+        </button>
+      </div>
+    `
+    : '';
+
+  const historicoListaCards = histExibidos.map(h => {
+    const mHist = orcModo(h);
+    const ehPedHist = mHist === 'pedido_fornecedor';
+    const combinaModoAtivo = mHist === modo;
+    const selecionado = typeof orcHistSelecionados !== 'undefined' && orcHistSelecionados.has(h.id);
+    const tituloCard = h.titulo || (ehPedHist ? (h.fornecedor || 'Pedido Único') : 'Cotação');
+    const hItens = h.itens || [];
+    const totalRef = orcTotalReferencia(h);
+    const tagModo = ehPedHist
+      ? `<span class="orc-hist-tag pedido">Vários Itens / 1 Fornecedor${h.fornecedor ? ' (' + esc(h.fornecedor) + ')' : ''}</span>`
+      : `<span class="orc-hist-tag multi">1 Item / Vários Fornecedores</span>`;
+    const badgeModoAtivo = (filtroHist === 'todos' && combinaModoAtivo)
+      ? `<span class="orc-hist-match-pill" title="Mesmo formato da cotação aberta na tabela">● Em edição</span>`
+      : '';
+
+    const itensListaHtml = hItens.length
+      ? `<ul class="orc-hist-itens">
+          ${hItens.map(it => {
+            if (ehPedHist) {
+              const q = orcItemQtd(it);
+              const un = (it.un || 'un').trim();
+              const vu = num(it.valorUnd);
+              return `<li><span>${esc(it.nome || 'Item')} <span class="mu">(${q} ${esc(un)} x ${brl(vu)})</span></span><b>${brl(q * vu)}</b></li>`;
+            }
+            const tot = itemTotal(it);
+            const ehMin = totalRef > 0 && Math.abs(tot - totalRef) < 0.005;
+            return `<li><span>${esc(it.forn || it.nome || 'Fornecedor')}${ehMin ? ' <span class="pill o" style="font-size:9.5px; padding:0 5px;">★</span>' : ''}</span><b>${brl(tot)}</b></li>`;
+          }).join('')}
+        </ul>`
+      : '';
+
+    const ehFiltroBusca = termosHistBusca.length > 0;
+    return `
+      <div class="orc-hist-card ${combinaModoAtivo ? 'modo-ativo' : 'modo-outro'} ${selecionado ? 'is-selected' : ''} ${ehFiltroBusca ? 'is-search-match' : ''}">
+        <div class="orc-hist-head">
+          <label class="orc-hist-check-wrap" title="${selecionado ? 'Desmarcar orçamento' : 'Selecionar orçamento para exportar em planilha'}">
+            <input type="checkbox" class="orc-hist-checkbox" data-act="orc_hist_toggle_sel" data-id="${esc(h.id)}" ${selecionado ? 'checked' : ''} aria-label="Selecionar orçamento ${esc(tituloCard)}">
+          </label>
+          <div class="orc-hist-meta">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <b>${esc(tituloCard)} — ${br(h.data)}</b>
+              ${tagModo}
+              ${h.categoria ? `<span class="pill b" style="font-size:10px; padding:1px 7px;">${esc(h.categoria)}</span>` : ''}
+              ${badgeModoAtivo}
+            </div>
+            <span class="mu" style="font-size:12px;">
+              ${ehPedHist ? `${hItens.length} item(ns) • Total: ${brl(totalRef)}` : `${hItens.length} fornecedor(es) • Melhor oferta: ${brl(totalRef)}`}
+              ${h.obs ? ' • Obs: ' + esc(h.obs) : ''}
+            </span>
+          </div>
+          <div class="orc-hist-actions">
+            <button class="b" data-act="orc_carregar_hist" data-id="${esc(h.id)}">Carregar na Tela</button>
+            <button class="b danger" data-act="del_orchist" data-id="${esc(h.id)}">Excluir</button>
+          </div>
+        </div>
+        ${itensListaHtml}
+      </div>
+    `;
+  }).join('') || (
+    termosHistBusca.length && todoHist.length
+      ? `<div class="empty">Nenhum orçamento encontrado para <b>"${esc(termoHistRaw.trim())}"</b>. <button type="button" class="b" data-act="limpar_orc_hist_busca" style="margin-left:8px; font-size:11.5px; padding:3px 9px;">Limpar pesquisa</button></div>`
+      : (filtroHist !== 'todos' && todoHist.length
+          ? `<div class="empty">Nenhuma cotação arquivada no filtro <b>${rotuloFiltro}</b>. <button type="button" class="b" data-act="orc_set_filtro_hist_modo" data-v="todos" style="margin-left:8px; font-size:11.5px; padding:3px 9px;">Mostrar todos (${todoHist.length})</button></div>`
+          : '<div class="empty">Nenhuma cotação arquivada no histórico.</div>')
+  );
+
+  const temFiltroAtivo = filtroHist !== 'todos' || termosBusca.length > 0 || termosHistBusca.length > 0;
+  const countTxt = `Cotações Arquivadas (${histExibidos.length}${temFiltroAtivo ? ` de ${todoHist.length}` : ''})`;
+
+  return { countTxt, rotuloFiltro, barraSelecaoHtml, historicoListaCards, temBuscaHist: termoHistRaw.trim().length > 0 };
+}
+
+function atualizarListaOrcHistDom() {
+  const sec = orcHistRenderizarSecao(orcModo());
+  const tituloEl = document.getElementById('orcHistCountTitle');
+  if (tituloEl) tituloEl.textContent = sec.countTxt;
+  const bulkEl = document.getElementById('orcHistBulkSlot');
+  if (bulkEl) bulkEl.innerHTML = sec.barraSelecaoHtml;
+  const listaEl = document.getElementById('orcHistCardsList');
+  if (listaEl) listaEl.innerHTML = sec.historicoListaCards;
+  const btnClear = document.getElementById('btnLimparOrcHistBusca');
+  if (btnClear) btnClear.style.display = sec.temBuscaHist ? 'inline-flex' : 'none';
 }
 
 function orcStatusEhAprovado(status) {
@@ -2215,96 +2344,9 @@ function viewOrc() {
     linhaDoTempoHtml = '<div class="empty">Nenhuma cotação arquivada para comparar variações históricas neste filtro.</div>';
   }
 
-  // 3. Lista Completa de Arquivos (com filtro de visualização de 3 opções: Todos [padrão], 1 Item/Vários Fornecedores, Vários Itens/1 Fornecedor)
-  const rotuloFiltro = filtroHist === 'comparativo_fornecedores'
-    ? '1 Item / Vários Fornecedores'
-    : (filtroHist === 'pedido_fornecedor' ? 'Vários Itens / 1 Fornecedor' : 'Todos os tipos');
-
-  const qtdSelecionados = (typeof orcHistSelecionados !== 'undefined' && orcHistSelecionados instanceof Set)
-    ? orcHistSelecionados.size
-    : 0;
-  const todosVisiveisSelecionados = histExibidos.length > 0 &&
-    histExibidos.every(h => typeof orcHistSelecionados !== 'undefined' && orcHistSelecionados.has(h.id));
-
-  const barraSelecaoHtml = qtdSelecionados > 0
-    ? `
-      <div class="orc-hist-bulk-bar" role="region" aria-label="Exportação de orçamentos selecionados">
-        <div class="orc-hist-bulk-info">
-          <span class="orc-hist-bulk-count"><b>${qtdSelecionados}</b> orçamento(s) selecionado(s)</span>
-          <span class="orc-hist-bulk-sep" aria-hidden="true">·</span>
-          <button type="button" class="orc-hist-bulk-link" data-act="orc_hist_sel_todos" ${!histExibidos.length || todosVisiveisSelecionados ? 'disabled' : ''}>Selecionar todos</button>
-          <span class="orc-hist-bulk-sep" aria-hidden="true">·</span>
-          <button type="button" class="orc-hist-bulk-link" data-act="orc_hist_sel_limpar">Limpar</button>
-        </div>
-        <button type="button" class="b p orc-hist-export-btn" data-act="orc_hist_exportar_xlsx" title="Exportar orçamentos selecionados em planilha única com abas">
-          <span class="ui-glyph" aria-hidden="true">⇩</span> Exportar Planilha (.XLSX)
-        </button>
-      </div>
-    `
-    : '';
-
-  const historicoListaCards = histExibidos.map(h => {
-    const mHist = orcModo(h);
-    const ehPedHist = mHist === 'pedido_fornecedor';
-    const combinaModoAtivo = mHist === modo;
-    const selecionado = typeof orcHistSelecionados !== 'undefined' && orcHistSelecionados.has(h.id);
-    const tituloCard = h.titulo || (ehPedHist ? (h.fornecedor || 'Pedido Único') : 'Cotação');
-    const hItens = h.itens || [];
-    const totalRef = orcTotalReferencia(h);
-    const tagModo = ehPedHist
-      ? `<span class="orc-hist-tag pedido">Vários Itens / 1 Fornecedor${h.fornecedor ? ' (' + esc(h.fornecedor) + ')' : ''}</span>`
-      : `<span class="orc-hist-tag multi">1 Item / Vários Fornecedores</span>`;
-    const badgeModoAtivo = (filtroHist === 'todos' && combinaModoAtivo)
-      ? `<span class="orc-hist-match-pill" title="Mesmo formato da cotação aberta na tabela">● Em edição</span>`
-      : '';
-
-    const itensListaHtml = hItens.length
-      ? `<ul class="orc-hist-itens">
-          ${hItens.map(it => {
-            if (ehPedHist) {
-              const q = orcItemQtd(it);
-              const un = (it.un || 'un').trim();
-              const vu = num(it.valorUnd);
-              return `<li><span>${esc(it.nome || 'Item')} <span class="mu">(${q} ${esc(un)} x ${brl(vu)})</span></span><b>${brl(q * vu)}</b></li>`;
-            }
-            const tot = itemTotal(it);
-            const ehMin = totalRef > 0 && Math.abs(tot - totalRef) < 0.005;
-            return `<li><span>${esc(it.forn || it.nome || 'Fornecedor')}${ehMin ? ' <span class="pill o" style="font-size:9.5px; padding:0 5px;">★</span>' : ''}</span><b>${brl(tot)}</b></li>`;
-          }).join('')}
-        </ul>`
-      : '';
-
-    return `
-      <div class="orc-hist-card ${combinaModoAtivo ? 'modo-ativo' : 'modo-outro'} ${selecionado ? 'is-selected' : ''}">
-        <div class="orc-hist-head">
-          <label class="orc-hist-check-wrap" title="${selecionado ? 'Desmarcar orçamento' : 'Selecionar orçamento para exportar em planilha'}">
-            <input type="checkbox" class="orc-hist-checkbox" data-act="orc_hist_toggle_sel" data-id="${esc(h.id)}" ${selecionado ? 'checked' : ''} aria-label="Selecionar orçamento ${esc(tituloCard)}">
-          </label>
-          <div class="orc-hist-meta">
-            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-              <b>${esc(tituloCard)} — ${br(h.data)}</b>
-              ${tagModo}
-              ${h.categoria ? `<span class="pill b" style="font-size:10px; padding:1px 7px;">${esc(h.categoria)}</span>` : ''}
-              ${badgeModoAtivo}
-            </div>
-            <span class="mu" style="font-size:12px;">
-              ${ehPedHist ? `${hItens.length} item(ns) • Total: ${brl(totalRef)}` : `${hItens.length} fornecedor(es) • Melhor oferta: ${brl(totalRef)}`}
-              ${h.obs ? ' • Obs: ' + esc(h.obs) : ''}
-            </span>
-          </div>
-          <div class="orc-hist-actions">
-            <button class="b" data-act="orc_carregar_hist" data-id="${esc(h.id)}">Carregar na Tela</button>
-            <button class="b danger" data-act="del_orchist" data-id="${esc(h.id)}">Excluir</button>
-          </div>
-        </div>
-        ${itensListaHtml}
-      </div>
-    `;
-  }).join('') || (
-    filtroHist !== 'todos' && todoHist.length
-      ? `<div class="empty">Nenhuma cotação arquivada no filtro <b>${rotuloFiltro}</b>. <button type="button" class="b" data-act="orc_set_filtro_hist_modo" data-v="todos" style="margin-left:8px; font-size:11.5px; padding:3px 9px;">Mostrar todos (${todoHist.length})</button></div>`
-      : '<div class="empty">Nenhuma cotação arquivada no histórico.</div>'
-  );
+  // 3. Lista Completa de Arquivos (com pesquisa em tempo real por título/fornecedor + filtro de visualização)
+  const { countTxt, rotuloFiltro, barraSelecaoHtml, historicoListaCards, temBuscaHist } = orcHistRenderizarSecao(modo);
+  const valorBuscaHist = typeof orcHistBusca === 'string' ? orcHistBusca : '';
 
   const slide2 = `
     <div style="flex: 0 0 100%; min-width: 100%;">
@@ -2336,8 +2378,13 @@ function viewOrc() {
       </div>
 
       <div class="card">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px;">
-          <h2 style="margin:0;">Cotações Arquivadas (${histExibidos.length}${(filtroHist !== 'todos' || termosBusca.length) ? ` de ${todoHist.length}` : ''})</h2>
+        <div class="orc-hist-head-row">
+          <h2 id="orcHistCountTitle" style="margin:0;">${esc(countTxt)}</h2>
+          <div class="orc-hist-search-wrap">
+            <span class="orc-hist-search-icon ui-glyph" aria-hidden="true">⌕</span>
+            <input type="search" id="orcHistBuscaInput" class="orc-hist-search-input" value="${esc(valorBuscaHist)}" placeholder="Pesquisar por título ou fornecedor..." autocomplete="off" aria-label="Pesquisar no histórico de orçamentos por título ou fornecedor">
+            <button type="button" id="btnLimparOrcHistBusca" class="orc-hist-search-clear" data-act="limpar_orc_hist_busca" title="Limpar pesquisa" aria-label="Limpar pesquisa" style="display:${temBuscaHist ? 'inline-flex' : 'none'};">✕</button>
+          </div>
         </div>
         <div class="orc-hist-filter-wrap">
           <div class="orc-hist-filter-caption">
@@ -2359,8 +2406,8 @@ function viewOrc() {
         <div class="mu" style="margin-bottom:10px;">
           Exibindo: <b>${rotuloFiltro}</b>. Marque os orçamentos desejados para exportar em planilha única (.xlsx) ou clique em <b>"Carregar na Tela"</b> para comparar reajustes:
         </div>
-        ${barraSelecaoHtml}
-        <div style="max-height:380px; overflow-y:auto;">
+        <div id="orcHistBulkSlot">${barraSelecaoHtml}</div>
+        <div id="orcHistCardsList" class="orc-hist-cards-list">
           ${historicoListaCards}
         </div>
       </div>

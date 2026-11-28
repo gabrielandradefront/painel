@@ -1026,6 +1026,15 @@ document.addEventListener('input', e => {
     }
     return;
   }
+  if (e.target.id === 'orcHistBuscaInput') {
+    orcHistBusca = e.target.value;
+    if (typeof atualizarListaOrcHistDom === 'function') {
+      atualizarListaOrcHistDom();
+    } else {
+      render();
+    }
+    return;
+  }
 });
 
 function atualizarAvisoApelidoForm() {
@@ -1864,6 +1873,20 @@ document.addEventListener('click', async e => {
   if (a === 'orc_hist_sel_limpar') {
     if (typeof orcHistSelecionados !== 'undefined') {
       orcHistSelecionados.clear();
+      render();
+    }
+    return;
+  }
+  if (a === 'limpar_orc_hist_busca') {
+    orcHistBusca = '';
+    const inp = document.getElementById('orcHistBuscaInput');
+    if (inp) {
+      inp.value = '';
+      inp.focus();
+    }
+    if (typeof atualizarListaOrcHistDom === 'function') {
+      atualizarListaOrcHistDom();
+    } else {
       render();
     }
     return;
